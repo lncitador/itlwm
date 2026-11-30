@@ -1556,12 +1556,21 @@ justcleanup:
 				    ieee80211_state_name[nstate]);
 			break;
 		case IEEE80211_S_AUTH:
+			/*
+			 * A new association needs a new 4-way handshake.
+			 * Clear any port authorization left over from a
+			 * previous connection so the RUN link-up check
+			 * does not report the link up prematurely.
+			 */
+			ni->ni_port_valid = 0;
 			IEEE80211_SEND_MGMT(ic, ni,
 			    IEEE80211_FC0_SUBTYPE_ASSOC_REQ, 0);
 			break;
 		case IEEE80211_S_RUN:
 			ieee80211_stop_ampdu_tx(ic, ni, mgt);
 			ieee80211_ba_del(ni);
+			/* Reassociation: see comment above. */
+			ni->ni_port_valid = 0;
 			IEEE80211_SEND_MGMT(ic, ni,
 			    IEEE80211_FC0_SUBTYPE_ASSOC_REQ, 1);
 			break;
