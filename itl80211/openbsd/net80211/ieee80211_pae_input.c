@@ -86,6 +86,42 @@ void	ieee80211_recv_eapol_key_req(struct ieee80211com *,
  * Process an incoming EAPOL frame.  Notice that we are only interested in
  * EAPOL-Key frames with an IEEE 802.11 or WPA descriptor type.
  */
+/*
+ * Make the first len bytes of an EAPOL-Key frame contiguous.
+ *
+ * xnu's mbuf_pullup() cannot gather more than MHLEN bytes into an mbuf that
+ * has no cluster, and it frees the chain when it fails. Frames decrypted in
+ * software (TKIP) arrive as chains of small mbufs, so every EAPOL-Key frame
+ * received after a TKIP PTK was installed (such as message 1 of the WPA1
+ * group key handshake) was dropped. Copy such frames into a cluster instead;
+ * on failure the original chain is left for the caller to free.
+ */
+static int
+ieee80211_eapol_make_contig(mbuf_t *mp, size_t len)
+{
+    mbuf_t m = *mp, n = NULL;
+    size_t total = mbuf_pkthdr_len(m);
+
+    if (mbuf_len(m) >= len)
+        return 0;
+    if (len > total || total > MCLBYTES)
+        return EINVAL;
+    if (mbuf_gethdr(MBUF_DONTWAIT, mbuf_type(m), &n) != 0 || n == NULL)
+        return ENOBUFS;
+    if (mbuf_mclget(MBUF_DONTWAIT, mbuf_type(n), &n) != 0 ||
+        !(mbuf_flags(n) & MBUF_EXT) ||
+        mbuf_copy_pkthdr(n, m) != 0 ||
+        mbuf_copydata(m, 0, total, mbuf_data(n)) != 0) {
+        mbuf_freem(n);
+        return ENOBUFS;
+    }
+    mbuf_setlen(n, total);
+    mbuf_pkthdr_setlen(n, total);
+    mbuf_freem(m);
+    *mp = n;
+    return 0;
+}
+
 void
 ieee80211_eapol_key_input(struct ieee80211com *ic, mbuf_t m,
                           struct ieee80211_node *ni)
@@ -108,8 +144,7 @@ ieee80211_eapol_key_input(struct ieee80211com *ic, mbuf_t m,
     
     if (mbuf_pkthdr_len(m) < sizeof(*key))
         goto done;
-    if (mbuf_len(m) < sizeof(*key) &&
-        (mbuf_pullup(&m, sizeof(*key)))) {
+    if (ieee80211_eapol_make_contig(&m, sizeof(*key)) != 0) {
         ic->ic_stats.is_rx_nombuf++;
         goto done;
     }
@@ -153,7 +188,7 @@ ieee80211_eapol_key_input(struct ieee80211com *ic, mbuf_t m,
     }
     
     /* make sure the key data field is contiguous */
-    if (mbuf_len(m) < totlen && mbuf_pullup(&m, totlen)) {
+    if (ieee80211_eapol_make_contig(&m, totlen) != 0) {
         ic->ic_stats.is_rx_nombuf++;
         goto done;
     }
